@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Generated experiment outputs (hyworld_runs/ is curated; do not ignore)
+# LiteGS full checkpoint trees (~5 GB each); SH0 ply + eval JSON/CSV are kept
+hyworld_runs/**/output/10kiter/point_cloud/
+fastgs_runs/
+outputs/
+checkpoints/
+renders/
+*.mp4
+*.ckpt
+*.pth
+*.pt
+
+# Local editor/system files
+.DS_Store
+*.swp
