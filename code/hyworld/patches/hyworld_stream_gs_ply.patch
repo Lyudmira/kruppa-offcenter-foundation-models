@@ -1,0 +1,66 @@
+diff --git a/hyworld2/worldrecon/hyworldmirror/utils/save_utils.py b/hyworld2/worldrecon/hyworldmirror/utils/save_utils.py
+index b659d56..1463ef1 100755
+--- a/hyworld2/worldrecon/hyworldmirror/utils/save_utils.py
++++ b/hyworld2/worldrecon/hyworldmirror/utils/save_utils.py
+@@ -194,12 +194,57 @@ def save_gs_ply(path: Path,
+         rgbs: RGB colors [N, 3]
+         opacities: Opacity values [N]
+     """
+-    # Ensure float32 for quantile and numpy conversion (bf16 not supported)
++    # Ensure float32 for quantile and numpy conversion (bf16 not supported).
++    # Write binary PLY in chunks. The previous implementation built a full
++    # structured array and then a Python tuple list for every Gaussian, which
++    # can exceed a 14 GiB cgroup limit for ~14M splats.
+     means, scales, rotations, rgbs, opacities = (
+-        t.float() for t in (means, scales, rotations, rgbs, opacities)
++        t.detach().cpu().float() for t in (means, scales, rotations, rgbs, opacities)
+     )
+-    plydata = _build_gs_ply_data(means, scales, rotations, rgbs, opacities, quantile_threshold=0.98)
+-    plydata.write(str(path))
++    scale_threshold = torch.quantile(scales.max(dim=-1)[0], 0.98, dim=0)
++    filter_mask = scales.max(dim=-1)[0] <= scale_threshold
++    total = int(filter_mask.sum().item())
++
++    attributes = ["x", "y", "z", "nx", "ny", "nz"]
++    attributes += [f"f_dc_{i}" for i in range(3)]
++    attributes.append("opacity")
++    attributes += [f"scale_{i}" for i in range(3)]
++    attributes += [f"rot_{i}" for i in range(4)]
++    dtype_full = np.dtype([(attribute, "<f4") for attribute in attributes])
++
++    path = Path(path)
++    path.parent.mkdir(parents=True, exist_ok=True)
++    header = [
++        "ply",
++        "format binary_little_endian 1.0",
++        f"element vertex {total}",
++    ]
++    header += [f"property float {attribute}" for attribute in attributes]
++    header.append("end_header")
++
++    chunk_size = int(os.environ.get("HYWORLD_GS_PLY_CHUNK", "250000"))
++    keep_idx = torch.nonzero(filter_mask, as_tuple=False).flatten()
++    with path.open("wb") as f:
++        f.write(("\n".join(header) + "\n").encode("ascii"))
++        for start in range(0, total, chunk_size):
++            idx = keep_idx[start:start + chunk_size]
++            n = int(idx.numel())
++            elements = np.empty(n, dtype=dtype_full)
++            m = means.index_select(0, idx).numpy()
++            s = scales.index_select(0, idx).log().numpy()
++            r = rotations.index_select(0, idx).numpy()
++            c = rgbs.index_select(0, idx).numpy()
++            o = opacities.index_select(0, idx).numpy()
++
++            elements["x"], elements["y"], elements["z"] = m[:, 0], m[:, 1], m[:, 2]
++            elements["nx"], elements["ny"], elements["nz"] = 0.0, 0.0, 0.0
++            elements["f_dc_0"], elements["f_dc_1"], elements["f_dc_2"] = c[:, 0], c[:, 1], c[:, 2]
++            elements["opacity"] = o
++            elements["scale_0"], elements["scale_1"], elements["scale_2"] = s[:, 0], s[:, 1], s[:, 2]
++            elements["rot_0"], elements["rot_1"], elements["rot_2"], elements["rot_3"] = (
++                r[:, 0], r[:, 1], r[:, 2], r[:, 3]
++            )
++            elements.tofile(f)
+ 
+ 
+ def convert_gs_to_ply(means, scales, rotations, rgbs, opacities):
